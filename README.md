@@ -11,6 +11,9 @@ Nothing from the pack or from AOM is copied into this repository. The image
 build clones both and uses the pack's own agents, tool servers, simulator and
 `aiops bootstrap` / `aiops verify`, plus the AOM dashboard's own stylesheet.
 
+<img width="1440" height="2607" alt="image" src="https://github.com/user-attachments/assets/1da8610b-9968-46af-a7fa-fd5f21becaba" />
+
+
 ## What runs
 
 One image, started in three roles next to AOM:
