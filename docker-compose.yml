@@ -1,0 +1,64 @@
+# LOCAL SMOKE TEST. The whole demo on one machine, with no AOM appliance:
+#
+#   docker compose up --build
+#   open https://localhost:8443        (self-signed certificate; any username and password)
+#
+# `local-aom` is the agent pack's own test double of the AOM gateway: AOM's
+# real decision modules over in-memory storage. It accepts any login and
+# forgets everything on restart. To run the demo against a real AOM, deploy
+# with scripts/deploy-eks.sh instead: AOM has to be able to reach the tool
+# servers, which it cannot do on your laptop.
+x-image: &image
+  image: aiops-demo:local
+  build:
+    context: .
+    args:
+      PACK_REF: ${PACK_REF:-main}
+      AOM_REF: ${AOM_REF:-main}
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  read_only: true
+  tmpfs: ["/tmp"]
+
+services:
+  local-aom:
+    <<: *image
+    command: ["local-aom"]
+    healthcheck: &health
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/api/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  aiops-mcp-servers:
+    <<: *image
+    command: ["mcp-servers"]
+    environment:
+      LOG_LEVEL: INFO
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8200/healthz')"]
+
+  aiops-simulator:
+    <<: *image
+    command: ["simulator"]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8300/healthz')"]
+
+  console:
+    <<: *image
+    command: ["console"]
+    environment:
+      AOM_URL: http://local-aom:8090
+      AOM_VERIFY_TLS: "false"
+      AIOPS_MCP_BASE_URL: http://aiops-mcp-servers:8200
+      AIOPS_SIMULATOR_URL: http://aiops-simulator:8300
+    ports:
+      - "127.0.0.1:${CONSOLE_PORT:-8443}:8443"
+    tmpfs: ["/tmp", "/data:uid=10001,gid=10001"]
+    depends_on:
+      local-aom: {condition: service_healthy}
+      aiops-mcp-servers: {condition: service_healthy}
+      aiops-simulator: {condition: service_healthy}

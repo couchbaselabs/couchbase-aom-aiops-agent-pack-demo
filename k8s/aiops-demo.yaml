@@ -1,0 +1,196 @@
+# The demo, next to an AOM appliance in the same Kubernetes cluster.
+# scripts/deploy-eks.sh fills in the __PLACEHOLDERS__ and creates the
+# `aiops-demo` Secret; do not apply this file by hand without doing both.
+#
+#   aiops-mcp-servers   the pack's cb-telemetry and cb-actions tool servers. AOM calls these.
+#   aiops-simulator     the pack's scripted incident, standing in for Prometheus,
+#                       Alertmanager and Couchbase Server. Only the tool servers
+#                       and the console read it.
+#   aiops-demo-console  the web console. Runs the agents through AOM.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aiops-demo
+  labels: {app.kubernetes.io/part-of: aiops-demo}
+data:
+  # Agents and the console reach AOM here; the dashboard origin proxies the whole API.
+  AOM_URL: "__AOM_URL__"
+  # What the browser opens for "Open in AOM".
+  AOM_PUBLIC_URL: "__AOM_PUBLIC_URL__"
+  # false for AOM's bundled self-signed certificate.
+  AOM_VERIFY_TLS: "__AOM_VERIFY_TLS__"
+  # Where AOM reaches the tool servers. Stored in AOM when the pack is applied.
+  AIOPS_MCP_BASE_URL: "http://aiops-mcp-servers.__NAMESPACE__.svc.cluster.local:8200"
+  AIOPS_SIMULATOR_URL: "http://aiops-simulator:8300"
+  LOG_LEVEL: "INFO"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-mcp-servers
+  labels: {app.kubernetes.io/name: aiops-mcp-servers, app.kubernetes.io/part-of: aiops-demo}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: aiops-mcp-servers}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: aiops-mcp-servers, app.kubernetes.io/part-of: aiops-demo}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: mcp-servers
+          image: __IMAGE__
+          imagePullPolicy: Always
+          args: ["mcp-servers"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          ports: [{name: http, containerPort: 8200}]
+          env:
+            - {name: LOG_LEVEL, valueFrom: {configMapKeyRef: {name: aiops-demo, key: LOG_LEVEL}}}
+            # Refuse any caller without the token AOM is given when the pack is applied.
+            - {name: AIOPS_MCP_BEARER_TOKEN, valueFrom: {secretKeyRef: {name: aiops-demo, key: AIOPS_MCP_BEARER_TOKEN}}}
+            # Optional: AOM's AUTH_SECRET_KEY, to also verify its signed caller identity on cb-actions.
+            - {name: AIOPS_AOM_AUTH_SECRET_KEY, valueFrom: {secretKeyRef: {name: aiops-demo, key: AIOPS_AOM_AUTH_SECRET_KEY, optional: true}}}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 384Mi}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiops-mcp-servers
+  labels: {app.kubernetes.io/part-of: aiops-demo}
+spec:
+  selector: {app.kubernetes.io/name: aiops-mcp-servers}
+  ports: [{name: http, port: 8200, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-simulator
+  labels: {app.kubernetes.io/name: aiops-simulator, app.kubernetes.io/part-of: aiops-demo}
+spec:
+  replicas: 1          # the incident lives in this one process's memory
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: aiops-simulator}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: aiops-simulator, app.kubernetes.io/part-of: aiops-demo}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: simulator
+          image: __IMAGE__
+          imagePullPolicy: Always
+          args: ["simulator"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          ports: [{name: http, containerPort: 8300}]
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 384Mi}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiops-simulator
+  labels: {app.kubernetes.io/part-of: aiops-demo}
+spec:
+  selector: {app.kubernetes.io/name: aiops-simulator}
+  ports: [{name: http, port: 8300, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-demo-console
+  labels: {app.kubernetes.io/name: aiops-demo-console, app.kubernetes.io/part-of: aiops-demo}
+spec:
+  replicas: 1          # sign-ins, the agent keys and the running pass are in this process's memory
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: aiops-demo-console}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: aiops-demo-console, app.kubernetes.io/part-of: aiops-demo}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: console
+          image: __IMAGE__
+          imagePullPolicy: Always
+          args: ["console"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          ports: [{name: https, containerPort: 8443}]
+          envFrom: [{configMapRef: {name: aiops-demo}}]
+          env:
+            # Handed to AOM as the tool servers' credential when the pack is applied.
+            - {name: AIOPS_MCP_BEARER_TOKEN, valueFrom: {secretKeyRef: {name: aiops-demo, key: AIOPS_MCP_BEARER_TOKEN}}}
+          readinessProbe:
+            httpGet: {path: /healthz, port: https, scheme: HTTPS}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 384Mi}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: data, mountPath: /data}       # self-signed certificate and the agent keys
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: data, emptyDir: {medium: Memory}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiops-demo-console
+  labels: {app.kubernetes.io/part-of: aiops-demo}
+  annotations: __CONSOLE_SERVICE_ANNOTATIONS__
+spec:
+  type: __CONSOLE_SERVICE_TYPE__
+  selector: {app.kubernetes.io/name: aiops-demo-console}
+  ports: [{name: https, port: __CONSOLE_PORT__, targetPort: https}]
